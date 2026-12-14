@@ -74,6 +74,20 @@
             <div class="card-meta"><span>${item.genre}</span><span>★ ${item.rating}</span></div>
             <h3>${item.title}</h3>
             <p>${item.creator}</p>
+            <div class="rating-control">
+              <label for="rating-${item.id}">Your rating</label>
+              <select id="rating-${item.id}" class="rating-select">
+                <option value="">Choose</option>
+                <option value="1">1 star</option>
+                <option value="2">2 stars</option>
+                <option value="3">3 stars</option>
+                <option value="4">4 stars</option>
+                <option value="5">5 stars</option>
+              </select>
+              <button type="button" class="rating-button" data-item-id="${item.id}">
+                Save rating
+              </button>
+            </div>
             <small class="popularity">${item.popularity.toLocaleString()} readers/viewers enjoyed this</small>
           </div>
         </article>`;

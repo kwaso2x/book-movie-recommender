@@ -47,6 +47,16 @@ def initialize_database():
         )
         """
     )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ratings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id INTEGER NOT NULL UNIQUE,
+            rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5)
+        )
+        """
+    )
+
     if connection.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0:
         connection.executemany(
             """
@@ -55,8 +65,12 @@ def initialize_database():
             """,
             SEED_ITEMS,
         )
+
     connection.commit()
     connection.close()
+
+
+initialize_database()
 
 
 def item_to_dict(item):
@@ -102,6 +116,43 @@ def recommendations():
     connection.close()
     return jsonify([item_to_dict(item) for item in items])
 
+@app.post("/api/ratings")
+def save_rating():
+    data = request.get_json()
+    item_id = data.get("item_id")
+    rating = data.get("rating")
+    if not item_id or not rating:
+        return jsonify({"error": "item_id and rating are required"}), 400
+    if rating < 1 or rating > 5:
+        return jsonify({"error": "rating must be between 1 and 5"}), 400
+
+    connection = get_db()
+    connection.execute(
+        """
+        INSERT INTO ratings (item_id, rating)
+        VALUES (?, ?)
+        ON CONFLICT(item_id) DO UPDATE SET rating=excluded.rating
+        """,
+        (item_id, rating),
+    )
+    connection.commit()
+    connection.close()
+    return jsonify({"message": "rating saved"}), 201
+
+@app.get("/api/ratings/<int:item_id>")
+def get_rating(item_id):
+    connection = get_db()
+    rating_row = connection.execute(
+        "SELECT item_id, rating FROM ratings WHERE item_id = ?",
+        (item_id,),
+    ).fetchone()
+    connection.close()
+
+    if rating_row is None:
+        return jsonify({"error": "rating not found"}), 404
+
+    return jsonify(dict(rating_row)), 200
+
 
 @app.get("/api/genres")
 def genres():
@@ -111,7 +162,6 @@ def genres():
     ).fetchall()
     connection.close()
     return jsonify([row["genre"] for row in values])
-
 
 if __name__ == "__main__":
     initialize_database()
