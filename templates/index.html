@@ -15,11 +15,35 @@
     <div class="hero-content container">
       <p class="eyebrow">A personal discovery engine</p>
       <h1>Stories worth<br><em>your time.</em></h1>
-      <p class="intro">Browse a curated collection of books and movies, then filter by what you are in the mood for.</p>
+      <p class="intro">Search live book and movie catalogs, then rate your favorites to personalize recommendations.</p>
     </div>
   </header>
 
   <main class="container main-content">
+    <section class="auth-panel" aria-label="Account">
+      <form id="auth-form" class="auth-form">
+        <div>
+          <label for="username">Username</label>
+          <input id="username" name="username" type="text" autocomplete="username"
+                 minlength="3" maxlength="30" pattern="[A-Za-z0-9_]+" required>
+        </div>
+        <div>
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password"
+                 minlength="8" maxlength="128" required>
+        </div>
+        <div class="auth-actions">
+          <button id="login" type="submit">Log in</button>
+          <button id="register" type="button">Create account</button>
+        </div>
+      </form>
+      <div id="account-info" class="account-info" hidden>
+        <span>Signed in as <strong id="current-username"></strong></span>
+        <button id="logout" type="button">Log out</button>
+      </div>
+      <p id="auth-message" class="auth-message" role="status" aria-live="polite"></p>
+    </section>
+
     <section class="controls" aria-label="Recommendation filters">
       <div class="search-wrap">
         <label for="search">Search</label>
@@ -49,24 +73,40 @@
       </div>
       <p id="result-count" class="result-count"></p>
     </div>
+    <p id="search-message" class="search-message" role="status" aria-live="polite"></p>
     <section id="results" class="grid" aria-live="polite"></section>
     <p id="empty-state" class="empty-state" hidden>No stories matched those filters. Try a different search.</p>
   </main>
 
   <footer class="footer">
-    <div class="container"><span>Page&Screen</span><span>Built with Flask + SQLite</span></div>
+    <div class="container">
+      <span>Page&Screen</span>
+      <span>Books: Open Library · Movies: TMDB</span>
+      <small>This product uses the TMDB API but is not endorsed or certified by TMDB.</small>
+    </div>
   </footer>
   <script>
     const results = document.querySelector("#results");
     const emptyState = document.querySelector("#empty-state");
+    const searchMessage = document.querySelector("#search-message");
     const resultCount = document.querySelector("#result-count");
     const resultsTitle = document.querySelector("#results-title");
     const search = document.querySelector("#search");
     const type = document.querySelector("#type");
     const genre = document.querySelector("#genre");
+    const authForm = document.querySelector("#auth-form");
+    const accountInfo = document.querySelector("#account-info");
+    const currentUsername = document.querySelector("#current-username");
+    const authMessage = document.querySelector("#auth-message");
+    let currentUser = null;
 
     function card(item) {
       const icon = item.item_type === "book" ? "▤" : "▶";
+      const popularityText = item.source === "openlibrary"
+        ? `${item.popularity.toLocaleString()} editions`
+        : item.source === "tmdb"
+          ? `TMDb popularity ${item.popularity.toLocaleString()}`
+          : `${item.popularity.toLocaleString()} readers/viewers enjoyed this`;
       return `
         <article class="card">
           <div class="card-art ${item.item_type}"><span>${icon}</span><small>${item.item_type}</small></div>
@@ -74,7 +114,7 @@
             <div class="card-meta"><span>${item.genre}</span><span>★ ${item.rating}</span></div>
             <h3>${item.title}</h3>
             <p>${item.creator}</p>
-            <div class="rating-control">
+            <div class="rating-control" ${currentUser ? "" : "hidden"}>
               <label for="rating-${item.id}">Your rating</label>
               <select id="rating-${item.id}" class="rating-select">
                 <option value="">Choose</option>
@@ -88,20 +128,143 @@
                 Save rating
               </button>
             </div>
-            <small class="popularity">${item.popularity.toLocaleString()} readers/viewers enjoyed this</small>
+            <small class="rating-prompt" ${currentUser ? "hidden" : ""}>Sign in to save your ratings.</small>
+            <small class="popularity">${popularityText}</small>
           </div>
         </article>`;
     }
 
     async function loadResults() {
+      searchMessage.textContent = "";
       const params = new URLSearchParams({ q: search.value, type: type.value, genre: genre.value });
       const response = await fetch(`/api/recommendations?${params}`);
-      const items = await response.json();
+      const data = await response.json();
+      if (!response.ok) {
+        results.innerHTML = "";
+        resultCount.textContent = "";
+        emptyState.hidden = true;
+        searchMessage.textContent = data.error || "Could not load catalog results.";
+        return;
+      }
+
+      const items = data;
       results.innerHTML = items.map(card).join("");
+      const availableGenres = new Set(Array.from(genre.options, option => option.value));
+      items.forEach(item => {
+        if (item.genre && !availableGenres.has(item.genre)) {
+          const option = document.createElement("option");
+          option.value = item.genre;
+          option.textContent = item.genre;
+          genre.append(option);
+          availableGenres.add(item.genre);
+        }
+      });
+      if (currentUser) {
+        const savedRatings = await loadSavedRatings();
+        const ratingsByItem = new Map(savedRatings.map(item => [item.item_id, item.rating]));
+        items.forEach(item => {
+          const rating = ratingsByItem.get(item.id);
+          const select = results.querySelector(`#rating-${item.id}`);
+          if (rating && select) select.value = String(rating);
+        });
+      }
       emptyState.hidden = items.length > 0;
       resultCount.textContent = `${items.length} result${items.length === 1 ? "" : "s"}`;
       resultsTitle.textContent = search.value || genre.value ? "Your filtered picks" : "Top recommendations";
     }
+
+    async function loadCurrentUser() {
+      const response = await fetch("/api/me");
+      if (!response.ok) {
+        throw new Error("Could not check the current account.");
+      }
+      const data = await response.json();
+      currentUser = data.user;
+      authForm.hidden = Boolean(currentUser);
+      accountInfo.hidden = !currentUser;
+      currentUsername.textContent = currentUser ? currentUser.username : "";
+    }
+
+    async function authenticate(endpoint) {
+      if (!authForm.reportValidity()) return;
+
+      const response = await fetch(`/api/${endpoint}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.querySelector("#username").value,
+          password: document.querySelector("#password").value
+        })
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        authMessage.textContent = data.error || "Could not sign in.";
+        return;
+      }
+
+      document.querySelector("#password").value = "";
+      await loadCurrentUser();
+      authMessage.textContent = `Signed in as ${currentUser.username}.`;
+      await loadResults();
+    }
+
+    async function loadSavedRatings() {
+      const response = await fetch("/api/ratings");
+      if (!response.ok) {
+        throw new Error("Could not load your ratings.");
+      }
+      return response.json();
+    }
+
+    async function saveRating(itemId, rating) {
+      const response = await fetch("/api/ratings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ item_id: itemId, rating })
+      });
+      const data = await response.json();
+
+      if (!response.ok) {
+        alert(data.error || "Could not save rating.");
+        return;
+      }
+
+      await loadResults();
+      alert("Rating saved!");
+    }
+
+    results.addEventListener("click", async event => {
+      const button = event.target.closest(".rating-button");
+      if (!button) return;
+
+      const itemId = Number(button.dataset.itemId);
+      const select = document.querySelector(`#rating-${itemId}`);
+      const rating = Number(select.value);
+
+      if (!rating) {
+        alert("Please choose a rating.");
+        return;
+      }
+
+      await saveRating(itemId, rating);
+    });
+
+    authForm.addEventListener("submit", event => {
+      event.preventDefault();
+      authenticate("login");
+    });
+    document.querySelector("#register").addEventListener("click", () => authenticate("register"));
+    document.querySelector("#logout").addEventListener("click", async () => {
+      const response = await fetch("/api/logout", { method: "POST" });
+      if (!response.ok) {
+        authMessage.textContent = "Could not log out.";
+        return;
+      }
+      await loadCurrentUser();
+      authMessage.textContent = "You are signed out.";
+      await loadResults();
+    });
 
     async function loadGenres() {
       const response = await fetch("/api/genres");
@@ -109,15 +272,25 @@
       genre.insertAdjacentHTML("beforeend", genres.map(value => `<option value="${value}">${value}</option>`).join(""));
     }
 
-    [search, type, genre].forEach(control => control.addEventListener("input", loadResults));
+    let searchTimeout;
+    search.addEventListener("input", () => {
+      clearTimeout(searchTimeout);
+      searchTimeout = setTimeout(loadResults, 450);
+    });
+    [type, genre].forEach(control => control.addEventListener("change", loadResults));
     document.querySelector("#clear").addEventListener("click", () => {
       search.value = "";
       type.value = "";
       genre.value = "";
       loadResults();
     });
-    loadGenres();
-    loadResults();
+    async function initializePage() {
+      await loadCurrentUser();
+      await loadGenres();
+      await loadResults();
+    }
+
+    initializePage();
   </script>
 </body>
 </html>
